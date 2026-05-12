@@ -1,0 +1,221 @@
+---
+title: "Pronóstico del número de ocupados en las 13 principales ciudades"
+author: "Edwin Johan Henao & Juan Villalobos – Grupo 4"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: false
+    number_sections: false
+    latex_engine: xelatex
+classoption: twocolumn
+geometry: margin=0.8cm
+fontsize: 8pt
+header-includes:
+  - \setlength{\columnsep}{0.6cm}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 3.2,
+  fig.height = 1.7
+)
+
+library(readxl)
+library(ggplot2)
+library(dplyr)
+library(knitr)
+library(tidyr)
+
+data <- read_excel("C:/Users/Juan José Villalobos/Documents/maestria de datos/Series de tiempo/datosEmpleo (1).xlsx")
+data$mes <- as.Date(data$mes)
+
+ocupados <- data %>%
+  select(mes, Ocupados)
+
+ts_ocupados <- ts(
+  ocupados$Ocupados,
+  frequency = 12,
+  start = c(
+    as.numeric(format(min(ocupados$mes), "%Y")),
+    as.numeric(format(min(ocupados$mes), "%m"))
+  )
+)
+
+descomp <- decompose(ts_ocupados, type = "additive")
+
+descomp_df <- data.frame(
+  mes = ocupados$mes,
+  Observada = as.numeric(descomp$x),
+  Tendencia = as.numeric(descomp$trend),
+  Estacionalidad = as.numeric(descomp$seasonal),
+  Residuo = as.numeric(descomp$random)
+) %>%
+  pivot_longer(
+    cols = c(Observada, Tendencia, Estacionalidad, Residuo),
+    names_to = "componente",
+    values_to = "valor"
+  )
+
+fore_ma <- function(datos, w, h) {
+  serie <- datos
+
+  for (i in 1:h) {
+    nueva_fecha <- seq(max(serie$mes), by = "month", length.out = 2)[2]
+    nuevo_valor <- mean(tail(serie$Ocupados, w))
+
+    serie <- rbind(
+      serie,
+      data.frame(mes = nueva_fecha, Ocupados = nuevo_valor)
+    )
+  }
+
+  tail(serie, h)
+}
+
+test_h <- 14
+
+train_oc <- ocupados[1:(nrow(ocupados) - test_h), ]
+test_oc <- ocupados[(nrow(ocupados) - test_h + 1):nrow(ocupados), ]
+
+rmse <- function(real, pred) {
+  sqrt(mean((real - pred)^2))
+}
+
+resultados <- data.frame(ventana = integer(), RMSE = numeric())
+
+for (w in 2:12) {
+  pred <- fore_ma(train_oc, w, test_h)
+  error <- rmse(test_oc$Ocupados, pred$Ocupados)
+  resultados <- rbind(resultados, data.frame(ventana = w, RMSE = error))
+}
+
+resultados <- resultados %>% arrange(RMSE)
+
+mejor_w <- resultados$ventana[1]
+mejor_rmse <- resultados$RMSE[1]
+
+pronostico_final <- fore_ma(ocupados, mejor_w, 6)
+
+grafico_data <- rbind(
+  ocupados %>% mutate(tipo = "Histórico"),
+  pronostico_final %>% mutate(tipo = "Pronóstico")
+)
+
+pronostico_tabla <- pronostico_final %>%
+  mutate(
+    mes = format(mes, "%Y-%m"),
+    Ocupados = round(Ocupados, 2)
+  )
+
+resultados_tabla <- resultados %>%
+  head(5) %>%
+  mutate(RMSE = round(RMSE, 2))
+```
+
+# Informe
+
+Se realizó un pronóstico del número de ocupados en las 13 principales ciudades de Colombia, medido en miles de personas. La serie se trabajó con frecuencia mensual y, antes de pronosticar, se revisó su comportamiento gráfico y su descomposición para identificar tendencia, estacionalidad y variaciones no explicadas.
+
+```{r serie-historica}
+ggplot(ocupados, aes(x = mes, y = Ocupados)) +
+  geom_line(linewidth = 0.4, color = "#1F4E79") +
+  labs(
+    title = "Serie histórica de ocupados",
+    x = "Mes",
+    y = "Ocupados"
+  ) +
+  theme_minimal(base_size = 7) +
+  theme(
+    plot.title = element_text(size = 8, face = "bold", color = "#1F4E79"),
+    axis.title = element_text(size = 7)
+  )
+```
+
+La descomposición se utilizó como apoyo exploratorio. Debido a que la serie es mensual, se trabajó con frecuencia 12 para observar posibles patrones estacionales anuales.
+
+```{r descomposicion, fig.height=2.1}
+ggplot(descomp_df, aes(x = mes, y = valor)) +
+  geom_line(linewidth = 0.3, color = "#2E7D32") +
+  facet_wrap(~ componente, scales = "free_y", ncol = 2) +
+  labs(
+    title = "Descomposición de la serie",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 6) +
+  theme(
+    plot.title = element_text(size = 8, face = "bold", color = "#2E7D32"),
+    strip.text = element_text(size = 6, face = "bold"),
+    axis.text.x = element_text(size = 5),
+    axis.text.y = element_text(size = 5)
+  )
+```
+
+Posteriormente se separaron los últimos 14 meses como datos de prueba y se evaluaron promedios móviles con ventanas entre 2 y 12 meses. El criterio de selección fue el RMSE.
+
+```{r tabla-rmse, results='asis'}
+kable(
+  resultados_tabla,
+  format = "latex",
+  booktabs = FALSE,
+  longtable = FALSE,
+  digits = 2,
+  align = "c",
+  caption = "Comparación RMSE"
+)
+```
+
+El menor error se obtuvo con el promedio móvil de orden `r mejor_w`, con un RMSE aproximado de `r round(mejor_rmse, 2)`. Esto sugiere que las observaciones recientes tienen mayor capacidad para aproximar el comportamiento de corto plazo.
+
+```{r grafico-pronostico}
+ggplot() +
+  geom_line(
+    data = ocupados,
+    aes(x = mes, y = Ocupados),
+    linewidth = 0.4,
+    color = "#1F4E79"
+  ) +
+  geom_line(
+    data = pronostico_final,
+    aes(x = mes, y = Ocupados),
+    linewidth = 0.5,
+    color = "#C0392B"
+  ) +
+  geom_point(
+    data = pronostico_final,
+    aes(x = mes, y = Ocupados),
+    size = 1,
+    color = "#C0392B"
+  ) +
+  labs(
+    title = "Pronóstico próximos 6 meses",
+    x = "Mes",
+    y = "Ocupados"
+  ) +
+  theme_minimal(base_size = 7) +
+  theme(
+    plot.title = element_text(size = 8, face = "bold", color = "#C0392B"),
+    axis.title = element_text(size = 7)
+  )
+```
+
+Las proyecciones obtenidas fueron:
+
+```{r tabla-pronostico, results='asis'}
+kable(
+  pronostico_tabla,
+  format = "latex",
+  booktabs = FALSE,
+  longtable = FALSE,
+  align = "c",
+  caption = "Pronóstico final"
+)
+```
+
+El promedio móvil es útil como primer acercamiento porque es simple e interpretable. Sin embargo, tiene limitaciones importantes: únicamente utiliza información histórica reciente y no incorpora factores externos que pueden afectar el empleo, como crecimiento económico, inflación, informalidad o cambios estructurales. Además, al suavizar la serie, puede reaccionar lentamente ante cambios bruscos. Por esta razón, los resultados deben interpretarse como una aproximación inicial de corto plazo y no como una predicción definitiva.
+
+Como alternativa se propone el uso de un modelo avanzado como el Sarima ya que permite pronósticar buenos resultados banadose en patrones estacionales y tendencias presente en los datos manteniendo un RMSE bajo a comparación de modelos fundamentados en el promedio móvil.
